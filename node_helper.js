@@ -116,140 +116,144 @@ module.exports = NodeHelper.create({
             return { devices: [], totalPower: 0 };
         }
 
-        console.log(
-            `[MMM-FroniusSolar4] Starting sequential fetch for ${this.config.shellysPV.length} Shelly devices...`
-        );
+        // Mehrere Einträge dürfen dieselbe ID nutzen (verschiedene Kanäle)
+        const normalizeId = id => String(id).toLowerCase();
+        const ids = [
+            ...new Set(this.config.shellysPV.map(s => normalizeId(s.id)))
+        ];
+        const states = new Map();
+        const batchSize = 10; // Maximum der Shelly API pro Anfrage
 
-        for (const shellyPV of this.config.shellysPV) {
-            let retryCount = 0;
-            const maxRetries = 1;
-
-            while (retryCount <= maxRetries) {
-                const controller = new AbortController();
-                const timeout = setTimeout(
-                    () => controller.abort(),
-                    10000
-                );
-
-                try {
-                    console.log(
-                        `[MMM-FroniusSolar4] Fetching status for ${shellyPV.name} (ID: ${shellyPV.id})...`
-                    );
-
-                    const body = new URLSearchParams({
-                        id: shellyPV.id,
-                        auth_key: this.config.authKey,
-                    }).toString();
-
-                    const response = await fetch(
-                        `${this.config.serverUriShelly}/device/status`,
-                        {
-                            method: "POST",
-                            headers: {
-                                "Content-Type":
-                                    "application/x-www-form-urlencoded",
-                            },
-                            body,
-                            signal: controller.signal,
-                        }
-                    );
-
-                    clearTimeout(timeout);
-
-                    if (!response.ok) {
-                        if (response.status === 429) {
-                            throw { rateLimit: true };
-                        }
-                        throw new Error(`HTTP error ${response.status}`);
-                    }
-
-                    const json = await response.json();
-                    const data = json?.data?.device_status;
-
-                    if (data) {
-                        let power = 0;
-
-                        if (data.relays) {
-                            const channel = parseInt(shellyPV.ch || 0, 10);
-                            power = data.meters?.[channel]?.power || 0;
-                        } else if (data["pm1:0"]) {
-                            power = data["pm1:0"].apower || 0;
-                        } else if (data["switch:0"]) {
-                            power = data["switch:0"].apower || 0;
-                        } else if (data.lights) {
-                            power = data.meters
-                                ? data.meters[0].power || 0
-                                : 0;
-                        }
-
-                        totalShellyPower += power;
-
-                        results.push({
-                            name: shellyPV.name,
-                            power,
-                        });
-
-                        console.log(
-                            `[MMM-FroniusSolar4] ✓ Successfully fetched ${shellyPV.name}: ${power}W`
-                        );
-                    } else {
-                        console.warn(
-                            `[MMM-FroniusSolar4] ✗ No device status data received for ${shellyPV.name}`
-                        );
-                        results.push({
-                            name: shellyPV.name,
-                            power: null,
-                        });
-                    }
-
-                    break; // Erfolg
-
-                } catch (error) {
-                    clearTimeout(timeout);
-
-                    if (error.rateLimit && retryCount < maxRetries) {
-                        console.error(
-                            `[MMM-FroniusSolar4] ✗ Rate limit hit for ${shellyPV.name} (Retry ${retryCount + 1}/${maxRetries})`
-                        );
-                        console.log(
-                            "[MMM-FroniusSolar4] Waiting 11 seconds before retry..."
-                        );
-                        await new Promise(r => setTimeout(r, 11000));
-                        retryCount++;
-                        continue;
-                    }
-
-                    console.error(
-                        `[MMM-FroniusSolar4] ✗ Error fetching status for ${shellyPV.name}:`,
-                        error.message || error
-                    );
-
-                    results.push({
-                        name: shellyPV.name,
-                        power: null,
-                    });
-                    break;
-                }
-            }
-
-            if (
-                this.config.shellysPV.indexOf(shellyPV) <
-                this.config.shellysPV.length - 1
-            ) {
-                console.log(
-                    "[MMM-FroniusSolar4] Waiting 3 seconds before next device..."
-                );
+        for (let i = 0; i < ids.length; i += batchSize) {
+            if (i > 0) {
                 await new Promise(r => setTimeout(r, 3000));
             }
+            const devices = await this.fetchShellyBatch(
+                ids.slice(i, i + batchSize)
+            );
+            devices.forEach(d => states.set(normalizeId(d.id), d));
         }
 
-        console.log(
-            `[MMM-FroniusSolar4] ✅ Completed fetching all ${results.length} Shelly devices`
-        );
+        for (const shellyPV of this.config.shellysPV) {
+            const device = states.get(normalizeId(shellyPV.id));
+            const power = device?.online
+                ? this.parseShellyPower(device.status, shellyPV.ch)
+                : null;
+
+            if (power !== null) {
+                totalShellyPower += power;
+                console.log(
+                    `[MMM-FroniusSolar4] ✓ Successfully fetched ${shellyPV.name}: ${power}W`
+                );
+            } else {
+                const reason = !device
+                    ? "no data received"
+                    : !device.online
+                        ? "device is offline"
+                        : "no status data";
+                console.warn(
+                    `[MMM-FroniusSolar4] ✗ ${shellyPV.name}: ${reason}`
+                );
+            }
+
+            results.push({ name: shellyPV.name, power });
+        }
 
         return {
             devices: results,
             totalPower: totalShellyPower,
         };
+    },
+
+    fetchShellyBatch: async function (ids) {
+        const maxRetries = 1;
+
+        for (let retryCount = 0; ; retryCount++) {
+            try {
+                return await this.requestShellyStates(
+                    this.config.serverUriShelly,
+                    this.config.authKey,
+                    ids
+                );
+            } catch (error) {
+                if (error.rateLimit && retryCount < maxRetries) {
+                    console.error(
+                        "[MMM-FroniusSolar4] ✗ Rate limit hit, waiting 11 seconds before retry..."
+                    );
+                    await new Promise(r => setTimeout(r, 11000));
+                    continue;
+                }
+
+                console.error(
+                    "[MMM-FroniusSolar4] ✗ Error fetching Shelly status:",
+                    error.message || error
+                );
+                return [];
+            }
+        }
+    },
+
+    // Shelly Cloud Control API v2: liest den Status von bis zu 10 Geräten
+    // https://shelly-api-docs.shelly.cloud/cloud-control-api/communication-v2
+    requestShellyStates: async function (serverUri, authKey, ids) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+
+        try {
+            const response = await fetch(
+                `${serverUri.replace(/\/+$/, "")}/v2/devices/api/get?auth_key=${encodeURIComponent(authKey)}`,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        ids,
+                        select: ["status"],
+                        pick: {
+                            status: ["relays", "meters", "lights", "switch:0", "pm1:0"]
+                        }
+                    }),
+                    signal: controller.signal
+                }
+            );
+
+            const text = await response.text();
+
+            if (!response.ok) {
+                const error = new Error(
+                    `HTTP error ${response.status}: ${text.slice(0, 200)}`
+                );
+                // Shelly meldet zu viele Anfragen als 429 oder als 401 "max_req"
+                error.rateLimit =
+                    response.status === 429 || text.includes("max_req");
+                throw error;
+            }
+
+            const devices = JSON.parse(text);
+            if (!Array.isArray(devices)) {
+                throw new Error("Unexpected response from Shelly Cloud");
+            }
+            return devices;
+        } catch (error) {
+            if (error.name === "AbortError") {
+                throw new Error("Request timed out");
+            }
+            throw error;
+        } finally {
+            clearTimeout(timeout);
+        }
+    },
+
+    parseShellyPower: function (status, ch) {
+        if (!status) return null;
+
+        if (status.relays) {
+            const channel = parseInt(ch || 0, 10);
+            return status.meters?.[channel]?.power || 0;
+        }
+        if (status["pm1:0"]) return status["pm1:0"].apower || 0;
+        if (status["switch:0"]) return status["switch:0"].apower || 0;
+        if (status.lights) return status.meters?.[0]?.power || 0;
+
+        return 0;
     },
 });
