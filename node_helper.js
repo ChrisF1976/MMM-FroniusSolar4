@@ -166,7 +166,7 @@ module.exports = NodeHelper.create({
     },
 
     fetchShellyBatch: async function (ids) {
-        const maxRetries = 1;
+        const maxRetries = 4;
 
         for (let retryCount = 0; ; retryCount++) {
             try {
@@ -177,12 +177,17 @@ module.exports = NodeHelper.create({
                 );
             } catch (error) {
                 if (error.rateLimit && retryCount < maxRetries) {
-                    console.error(
-                        "[MMM-FroniusSolar4] ✗ Rate limit hit, waiting 11 seconds before retry..."
+                    // Zufällige Wartezeit, damit Module mit demselben Key
+                    // nicht immer wieder gleichzeitig anfragen
+                    const wait = (2000 + Math.random() * 3000) * (retryCount + 1);
+                    console.log(
+                        `[MMM-FroniusSolar4] Rate limit hit, retry ${retryCount + 1}/${maxRetries} in ${(wait / 1000).toFixed(1)} seconds...`
                     );
-                    await new Promise(r => setTimeout(r, 11000));
+                    await new Promise(r => setTimeout(r, wait));
                     continue;
                 }
+                // Kein Update senden: die Anzeige behält den letzten Wert
+                if (error.rateLimit) throw error;
 
                 console.error(
                     "[MMM-FroniusSolar4] ✗ Error fetching Shelly status:",
