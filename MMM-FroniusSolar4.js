@@ -83,8 +83,9 @@ Module.register("MMM-FroniusSolar4", {
         const strokeWidth = 12;
         const svgSize = 450; // Adjusted SVG height for labels and padding
 
-        // Recalculate house consumption
-        const outerPower = this.solarData.P_Grid + this.solarData.P_Akku + this.solarData.P_PV - this.solarData.P_Shelly;
+        // Real house consumption. P_Grid is already reduced by what the Shelly PV
+        // feeds in, so its (always positive) power has to be added back.
+        const outerPower = this.solarData.P_Grid + this.solarData.P_Akku + this.solarData.P_PV + this.solarData.P_Shelly;
 
         // Fixed positions for the gauges in dice layout
         const positions = {
@@ -173,7 +174,7 @@ Module.register("MMM-FroniusSolar4", {
 	 if (this.solarData.P_Shelly > 0) {
             svg.appendChild(createLine(positions.Shelly.x - (radius * 0.7071), positions.Shelly.y - (radius * 0.7071), positions.House.x + (radius * 0.7071), positions.House.y + (radius * 0.7071), "#ffff00"));
         }
-	 if (outerPower < 0 && this.solarData.P_Grid < 0) {
+	 if (this.solarData.P_Shelly > outerPower && this.solarData.P_Grid < 0) { // Shelly PV exceeds the house consumption
             svg.appendChild(createLine(positions.Shelly.x, positions.Shelly.y - radius, positions.Grid.x, positions.Grid.y + radius, "#add8e6"));
         }
 
