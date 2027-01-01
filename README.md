@@ -113,7 +113,7 @@ Add the module to the `config.js` file:
 
 ### Visualization
 - Gauges are created using SVG, displaying current values and percentages.
-- The house gauge shows the real consumption: `P_Grid + P_Akku + P_PV + P_Shelly`. This assumes the Shelly PV is connected behind the Fronius smart meter.
+- The house gauge shows the real consumption: `P_Grid` + AC output of the Fronius inverter + `P_Shelly`. This assumes the Shelly PV is connected behind the Fronius smart meter.
 
 ### Dynamic Messages
 - Displays context-sensitive messages based on `P_Grid` values.

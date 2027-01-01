@@ -41,9 +41,11 @@ Module.register("MMM-FroniusSolar4", {
             P_Grid: 0,
             P_Load: 0,
             P_PV: 0,
+            P_House: 0,
             P_Shelly: 0,
         };
         this.solarSOC = 0;
+        this.froniusLoaded = false;
         this.sendSocketNotification("MMM-FroniusSolar4_CONFIG", this.config);
     },
 
@@ -57,7 +59,9 @@ Module.register("MMM-FroniusSolar4", {
             this.solarData.P_Grid = Math.round(payload.P_Grid || 0);
             this.solarData.P_Load = Math.round(payload.P_Load || 0);
             this.solarData.P_PV = Math.round(payload.P_PV || 0);
+            this.solarData.P_House = Math.round(payload.P_House || 0);
             this.solarSOC = Math.round(payload.SOC || 0);
+            this.froniusLoaded = true;
         } 
 	
 	else if (notification === "MMM-FroniusSolar4_SHELLY_DATA") {
@@ -73,7 +77,7 @@ Module.register("MMM-FroniusSolar4", {
         const wrapper = document.createElement("div");
         wrapper.className = "solar4-wrapper";
 
-        if (!this.solarData) {
+        if (!this.froniusLoaded) {
             wrapper.innerHTML = "Loading...";
             return wrapper;
         }
@@ -83,9 +87,9 @@ Module.register("MMM-FroniusSolar4", {
         const strokeWidth = 12;
         const svgSize = 450; // Adjusted SVG height for labels and padding
 
-        // Real house consumption. P_Grid is already reduced by what the Shelly PV
-        // feeds in, so its (always positive) power has to be added back.
-        const outerPower = this.solarData.P_Grid + this.solarData.P_Akku + this.solarData.P_PV + this.solarData.P_Shelly;
+        // Real house consumption. P_House is grid plus Fronius inverter output. P_Grid
+        // is already reduced by what the Shelly PV feeds in, so add that back.
+        const outerPower = this.solarData.P_House + this.solarData.P_Shelly;
 
         // Fixed positions for the gauges in dice layout
         const positions = {
