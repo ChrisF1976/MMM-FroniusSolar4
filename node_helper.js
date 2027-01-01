@@ -5,6 +5,7 @@ module.exports = NodeHelper.create({
         this.config = {};
         this.lastShellyFetch = 0;
         this.shellyInterval = null;
+        this.lastShellyData = null;
         this.froniusInterval = null;
         this.isFetchingShelly = false; // Lock für Shelly-Abfragen
     },
@@ -20,13 +21,20 @@ module.exports = NodeHelper.create({
                 this.startFroniusUpdates();
             }
             if (this.config.updateIntervalShelly) {
+                // After a page reload, show the last values until the next request
+                if (this.lastShellyData) {
+                    this.sendSocketNotification(
+                        "MMM-FroniusSolar4_SHELLY_DATA",
+                        this.lastShellyData
+                    );
+                }
                 this.startShellyUpdates();
             }
         }
     },
 
     startFroniusUpdates: function () {
-        this.froniusInterval = setInterval(async () => {
+        const update = async () => {
             try {
                 const froniusData = await this.fetchFroniusData();
                 this.sendSocketNotification(
@@ -39,7 +47,10 @@ module.exports = NodeHelper.create({
                     error.message || error
                 );
             }
-        }, this.config.updateInterval);
+        };
+
+        update();
+        this.froniusInterval = setInterval(update, this.config.updateInterval);
     },
 
     startShellyUpdates: function () {
@@ -62,6 +73,7 @@ module.exports = NodeHelper.create({
 
             try {
                 const shellyData = await this.fetchShellyPVStatus();
+                this.lastShellyData = shellyData;
                 this.sendSocketNotification(
                     "MMM-FroniusSolar4_SHELLY_DATA",
                     shellyData
@@ -77,35 +89,60 @@ module.exports = NodeHelper.create({
         }, 1000);
     },
 
+    // Errors are handled by the caller, so the display keeps the last values
     fetchFroniusData: async function () {
-        try {
-            if (!this.config.InverterIP) {
-                throw new Error("InverterIP is not defined.");
-            }
-
-            const url = `http://${this.config.InverterIP}/solar_api/v1/GetPowerFlowRealtimeData.fcgi`;
-            const response = await fetch(url);
-
-            if (!response.ok) {
-                throw new Error(`HTTP error ${response.status}`);
-            }
-
-            const data = await response.json();
-
-            return {
-                P_Akku: data.Body?.Data?.Site?.P_Akku || 0,
-                P_Grid: data.Body?.Data?.Site?.P_Grid || 0,
-                P_Load: data.Body?.Data?.Site?.P_Load || 0,
-                P_PV: data.Body?.Data?.Site?.P_PV || 0,
-                SOC: data.Body?.Data?.Inverters?.["1"]?.SOC || 0,
-            };
-        } catch (error) {
-            console.error(
-                "[MMM-FroniusSolar4] Error in fetchFroniusData:",
-                error.message || error
-            );
-            return { P_Akku: 0, P_Grid: 0, P_Load: 0, P_PV: 0, SOC: 0 };
+        if (!this.config.InverterIP) {
+            throw new Error("InverterIP is not defined.");
         }
+
+        const url = `http://${this.config.InverterIP}/solar_api/v1/GetPowerFlowRealtimeData.fcgi`;
+        const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
+
+        if (!response.ok) {
+            throw new Error(`HTTP error ${response.status}`);
+        }
+
+        return this.parsePowerFlow(await response.json());
+    },
+
+    parsePowerFlow: function (data) {
+        const site = data?.Body?.Data?.Site;
+        if (!site) {
+            const reason = data?.Head?.Status?.Reason;
+            throw new Error(reason || "No power flow data in response");
+        }
+        const inverters = Object.values(data.Body.Data.Inverters || {});
+
+        // Inverters without a battery may report SOC as null or 0 and must not affect the average
+        const socValues = inverters
+            .filter(inverter => Number.isFinite(inverter?.SOC))
+            .filter(inverter => inverter.SOC !== 0 ||
+                (inverter.Battery_Mode && inverter.Battery_Mode !== "disabled"))
+            .map(inverter => inverter.SOC);
+        const soc = socValues.length > 0
+            ? Math.round(socValues.reduce((sum, value) => sum + value, 0) / socValues.length * 10) / 10
+            : 0;
+
+        // House consumption: grid plus AC output of the inverters, so that
+        // conversion losses are not counted as consumption
+        const acValues = inverters.map(inverter => inverter?.P).filter(Number.isFinite);
+        let housePower;
+        if (acValues.length > 0) {
+            housePower = (site.P_Grid || 0) + acValues.reduce((sum, p) => sum + p, 0);
+        } else if (Number.isFinite(site.P_Load)) {
+            housePower = -site.P_Load;
+        } else {
+            housePower = (site.P_Grid || 0) + (site.P_Akku || 0) + (site.P_PV || 0);
+        }
+
+        return {
+            P_Akku: site.P_Akku || 0,
+            P_Grid: site.P_Grid || 0,
+            P_Load: site.P_Load || 0,
+            P_PV: site.P_PV || 0,
+            P_House: housePower,
+            SOC: soc,
+        };
     },
 
     fetchShellyPVStatus: async function () {
@@ -187,13 +224,7 @@ module.exports = NodeHelper.create({
                     continue;
                 }
                 // Kein Update senden: die Anzeige behält den letzten Wert
-                if (error.rateLimit) throw error;
-
-                console.error(
-                    "[MMM-FroniusSolar4] ✗ Error fetching Shelly status:",
-                    error.message || error
-                );
-                return [];
+                throw error;
             }
         }
     },
