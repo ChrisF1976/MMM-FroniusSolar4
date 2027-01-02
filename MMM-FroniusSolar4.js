@@ -87,9 +87,9 @@ Module.register("MMM-FroniusSolar4", {
         const strokeWidth = 12;
         const svgSize = 450; // Adjusted SVG height for labels and padding
 
-        // Real house consumption. P_House is grid plus Fronius inverter output. P_Grid
-        // is already reduced by what the Shelly PV feeds in, so add that back.
-        const outerPower = this.solarData.P_House + this.solarData.P_Shelly;
+        // House consumption minus the Shelly PV. This is intended: the Shelly PV
+        // is meant to lower the displayed house consumption.
+        const outerPower = this.solarData.P_House - this.solarData.P_Shelly;
 
         // Fixed positions for the gauges in dice layout
         const positions = {
@@ -178,7 +178,7 @@ Module.register("MMM-FroniusSolar4", {
 	 if (this.solarData.P_Shelly > 0) {
             svg.appendChild(createLine(positions.Shelly.x - (radius * 0.7071), positions.Shelly.y - (radius * 0.7071), positions.House.x + (radius * 0.7071), positions.House.y + (radius * 0.7071), "#ffff00"));
         }
-	 if (this.solarData.P_Shelly > outerPower && this.solarData.P_Grid < 0) { // Shelly PV exceeds the house consumption
+	 if (outerPower < 0 && this.solarData.P_Grid < 0) { // Shelly PV exceeds the house consumption
             svg.appendChild(createLine(positions.Shelly.x, positions.Shelly.y - radius, positions.Grid.x, positions.Grid.y + radius, "#add8e6"));
         }
 
