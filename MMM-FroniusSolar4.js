@@ -87,9 +87,9 @@ Module.register("MMM-FroniusSolar4", {
         const strokeWidth = 12;
         const svgSize = 450; // Adjusted SVG height for labels and padding
 
-        // House consumption as seen by the Fronius system. The Shelly PV is only
-        // displayed and deliberately neither added nor subtracted here.
-        const outerPower = this.solarData.P_House;
+        // House consumption minus the Shelly PV. This is intended: the Shelly PV
+        // is meant to lower the displayed house consumption.
+        const outerPower = this.solarData.P_House - this.solarData.P_Shelly;
 
         // Fixed positions for the gauges in dice layout
         const positions = {
